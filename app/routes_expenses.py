@@ -1,53 +1,54 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
-from app.currency_utils import to_float
-from app.db import get_group, insert_expense, list_expenses
-from app.exceptions import swallow
+from app.currency_utils import format_paise, parse_amount
+from app.db import insert_expense, list_expenses
 from app.models import expense_payload
 from app.notifications import format_summary
+from app.routes_groups import require_group
 from app.settlement_engine import settle
 
 router = APIRouter()
 
 
-def _check_expense(payload, members):
-    if not isinstance(payload, dict):
-        raise ValueError("body")
-    payer = payload.get("payer")
-    if not isinstance(payer, str) or not payer.strip():
-        raise ValueError("payer")
-    payer = payer.strip()
-    if payer not in members:
-        raise ValueError("payer")
-    raw_amount = payload.get("amount")
-    amount = to_float(raw_amount)
+def _require_amount(raw_amount):
+    try:
+        amount = parse_amount(raw_amount)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Use a rupee string with two decimal places") from None
     if amount <= 0:
-        raise ValueError("amount")
-    description = payload.get("description") or ""
+        raise HTTPException(status_code=400, detail="Amount must be positive")
+    return format_paise(amount)
+
+
+def _check_expense(payload, members):
+    payer = payload.get("payer")
+    if not isinstance(payer, str) or payer not in members:
+        raise HTTPException(status_code=400, detail="Payer must be a group member")
+    amount = _require_amount(payload.get("amount"))
+    description = payload.get("description")
+    if description is None:
+        description = ""
     if not isinstance(description, str):
-        raise ValueError("description")
+        raise HTTPException(status_code=400, detail="Description must be a string")
     chosen = payload.get("participants")
-    if chosen is None:
-        chosen = list(members)
-    if not isinstance(chosen, list) or len(chosen) == 0:
-        raise ValueError("participants")
-    cleaned = []
+    if chosen is None or chosen == []:
+        chosen = members
+    if not isinstance(chosen, list):
+        raise HTTPException(status_code=400, detail="Participants must be a list")
+    seen = set()
     for person in chosen:
-        if not isinstance(person, str) or person.strip() not in members:
-            raise ValueError("participant")
-        if person.strip() in cleaned:
-            raise ValueError("duplicate")
-        cleaned.append(person.strip())
-    return payer, f"{amount:.2f}", description.strip(), cleaned
+        if not isinstance(person, str) or person not in members:
+            raise HTTPException(status_code=400, detail="Expense participants must be group members")
+        if person in seen:
+            raise HTTPException(status_code=400, detail="Expense participants must be unique")
+        seen.add(person)
+    return payer, amount, description.strip(), chosen
 
 
 @router.post("/groups/{group_id}/expenses")
-@swallow
 def post_expense(group_id: int, payload: dict):
-    group = get_group(group_id)
-    if group is None:
-        raise LookupError("missing")
+    group = require_group(group_id)
     payer, amount, description, participants = _check_expense(payload, group["participants"])
     expense_id = insert_expense(group_id, payer, amount, description, participants)
     return JSONResponse(
@@ -57,20 +58,14 @@ def post_expense(group_id: int, payload: dict):
 
 
 @router.get("/groups/{group_id}/settlement")
-@swallow
 def read_settlement(group_id: int):
-    group = get_group(group_id)
-    if group is None:
-        raise LookupError("missing")
+    group = require_group(group_id)
     expenses = list_expenses(group_id)
     return JSONResponse(content={"transfers": settle(expenses, group["participants"])})
 
 
 @router.get("/groups/{group_id}/summary")
-@swallow
 def read_summary(group_id: int):
-    group = get_group(group_id)
-    if group is None:
-        raise LookupError("missing")
+    group = require_group(group_id)
     transfers = settle(list_expenses(group_id), group["participants"])
     return JSONResponse(content={"summary": format_summary(group["name"], transfers)})
