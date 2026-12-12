@@ -14,7 +14,9 @@ def client(tmp_path, monkeypatch):
 
 @pytest.fixture
 def dinner(client):
-    response = client.post("/groups", json={"name": "Dev's dinner", "participants": ["Dev", "O'Brien", "Asha"]})
+    response = client.post(
+        "/groups", json={"name": "Dev's dinner", "participants": ["Dev", "O'Brien", "Asha"]}
+    )
     assert response.status_code == 201
     group = response.json()
     assert client.get(f"/groups/{group['id']}").json() == group
@@ -57,8 +59,11 @@ def test_settlement(client, dinner, participants, amount, expected):
         {"amount": 10},
         {"amount": None},
         {"payer": "Unknown"},
+        {"description": 10},
+        {"participants": "Dev"},
         {"participants": ["Unknown"]},
         {"participants": [" "]},
+        {"participants": ["Dev", "Dev"]},
     ],
 )
 def test_invalid_expense(client, dinner, change):
@@ -67,8 +72,11 @@ def test_invalid_expense(client, dinner, change):
     assert client.get(f"{dinner}/settlement").json() == {"transfers": []}
 
 
-@pytest.mark.parametrize("name, participants", [(" ", ["Dev"]), ("Dinner", [" "])])
-def test_blank_names(client, name, participants):
+@pytest.mark.parametrize(
+    "name, participants",
+    [(" ", ["Dev"]), ("Dinner", [" "]), ("Dinner", []), ("Dinner", ["Dev", "Dev"])],
+)
+def test_invalid_group(client, name, participants):
     response = client.post("/groups", json={"name": name, "participants": participants})
     assert response.status_code in (400, 422)
 
@@ -78,6 +86,25 @@ def test_missing_group(client):
         assert client.get(path).status_code == 404
     response = client.post("/groups/999/expenses", json={"payer": "Asha", "amount": "10.00"})
     assert response.status_code == 404
+
+
+def test_summary(client, dinner, monkeypatch):
+    assert client.get(f"{dinner}/summary").json() == {"summary": "Dev's dinner is settled"}
+
+    response = client.post(
+        f"{dinner}/expenses", json={"payer": "Asha", "amount": "10.00", "participants": ["Dev"]}
+    )
+    assert response.status_code == 201
+    assert response.json()["description"] == ""
+
+    monkeypatch.delenv("CURRENCY", raising=False)
+    assert client.get(f"{dinner}/summary").json() == {
+        "summary": "Dev's dinner | Dev pays Asha Rs 10.00"
+    }
+    monkeypatch.setenv("CURRENCY", "INR")
+    assert client.get(f"{dinner}/summary").json() == {
+        "summary": "Dev's dinner | Dev pays Asha INR 10.00"
+    }
 
 
 def test_settles_existing_records(client, dinner):

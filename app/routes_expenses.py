@@ -15,7 +15,9 @@ def _require_amount(raw_amount):
     try:
         amount = parse_amount(raw_amount)
     except ValueError:
-        raise HTTPException(status_code=400, detail="Use a rupee string with two decimal places") from None
+        raise HTTPException(
+            status_code=400, detail="Use a rupee string with two decimal places"
+        ) from None
     if amount <= 0:
         raise HTTPException(status_code=400, detail="Amount must be positive")
     return format_paise(amount)
@@ -39,7 +41,9 @@ def _check_expense(payload, members):
     seen = set()
     for person in chosen:
         if not isinstance(person, str) or person not in members:
-            raise HTTPException(status_code=400, detail="Expense participants must be group members")
+            raise HTTPException(
+                status_code=400, detail="Expense participants must be group members"
+            )
         if person in seen:
             raise HTTPException(status_code=400, detail="Expense participants must be unique")
         seen.add(person)
